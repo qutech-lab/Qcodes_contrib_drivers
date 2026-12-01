@@ -155,6 +155,104 @@ class CoincidenceVirtualChannel(TimeTaggerVirtualChannel):
 
 
 @refer_to_api_doc()
+class TriggerOnCountrateVirtualChannel(TimeTaggerVirtualChannel):
+
+    def __init__(self, parent: InstrumentBase, name: str,
+                 api_tagger: tt.TimeTaggerBase | None = None, **kwargs: Any):
+        super().__init__(parent, name, api_tagger, **kwargs)
+
+        self.input_channel = self.add_parameter(
+            'input_channel',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Input channel',
+            vals=vals.Ints()
+        )
+        """Channel number of the channel whose count rate will control 
+        the trigger channels."""
+
+        self.reference_countrate = self.add_parameter(
+            'reference_countrate',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Reference count rate',
+            unit='Hz',
+            vals=vals.Numbers(min_value=0),
+            set_parser=float
+        )
+        """The reference count rate in Hz that separates the above range 
+        from the below range."""
+
+        self.hysteresis = self.add_parameter(
+            'hysteresis',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Hysteresis',
+            unit='Hz',
+            vals=vals.Numbers(min_value=0),
+            set_parser=float
+        )
+        """The threshold count rate in Hz for transitioning to the *above* 
+        threshold state is countrate ``>= reference_countrate + hysteresis``,
+        whereas it is countrate ``<= reference_countrate - hysteresis``
+        for transitioning to the *below* threshold state. 
+        
+        The hysteresis avoids the emission of multiple trigger tags 
+        upon a single transition. 
+        """
+
+        self.time_window = self.add_parameter(
+            'time_window',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Time window',
+            unit='ps',
+            vals=vals.Numbers(min_value=1),
+            set_parser=int
+        )
+        """Rolling time window size in picoseconds. 
+        
+        The count rate is analyzed within this time window and compared 
+        to the threshold count rate. 
+        """
+
+    @cached_api_object(required_parameters={
+        'input_channel',
+        'reference_countrate',
+        'hysteresis',
+        'time_window'
+    })
+    def api(self) -> tt.TriggerOnCountrate:
+        return tt.TriggerOnCountrate(self.api_tagger, self.input_channel.get(),
+                                     self.reference_countrate.get(), self.hysteresis.get(),
+                                     self.time_window.get())
+
+    @refer_to_api_doc()
+    def get_channel_above(self) -> int:
+        return self.api.getChannelAbove()
+
+    @refer_to_api_doc()
+    def get_channel_below(self) -> int:
+        return self.api.getChannelBelow()
+
+    @refer_to_api_doc()
+    def get_current_countrate(self) -> float:
+        return self.api.getCurrentCountrate()
+
+    @refer_to_api_doc()
+    def inject_current_state(self):
+        return self.api.injectCurrentState()
+
+    @refer_to_api_doc()
+    def is_above(self) -> bool:
+        return self.api.isAbove()
+
+    @refer_to_api_doc()
+    def is_below(self) -> bool:
+        return self.api.isBelow()
+
+
+@refer_to_api_doc()
 class CorrelationMeasurement(TimeTaggerMeasurement):
 
     def __init__(self, parent: InstrumentBase, name: str,
