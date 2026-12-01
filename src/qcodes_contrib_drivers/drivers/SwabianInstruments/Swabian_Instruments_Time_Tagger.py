@@ -67,15 +67,16 @@ from __future__ import annotations
 
 import re
 import textwrap
-from typing import Any, Dict, TypeVar
+from typing import Any, Dict, TypeVar, Unpack
 
 import numpy as np
-from qcodes.instrument import ChannelList, Instrument, InstrumentBase
+from qcodes.instrument import ChannelList, Instrument, InstrumentBase, InstrumentBaseKWArgs
 from qcodes.parameters import (DelegateParameter, ParamRawDataType, Parameter,
                                ParameterWithSetpoints)
 from qcodes.validators import validators as vals
 
-from .private.time_tagger import (LogspaceNumValidator, LogspaceStartValidator,
+from .private.time_tagger import (ArrayLikeValidator, DelegateParameterWithoutParentValidator,
+                                  LogspaceNumValidator, LogspaceStartValidator,
                                   LogspaceStopValidator, ParameterWithSetSideEffect,
                                   TimeTaggerInstrumentBase, TimeTaggerMeasurement,
                                   TimeTaggerModule, TimeTaggerSynchronizedMeasurements,
@@ -104,7 +105,7 @@ class CombinerVirtualChannel(TimeTaggerVirtualChannel):
         )
         """List of channels to be combined into a single virtual channel."""
 
-    @cached_api_object(required_parameters={'channels'})  # type: ignore[untyped-decorator]
+    @cached_api_object(required_parameters={'channels'})
     def api(self) -> tt.Combiner:
         return tt.Combiner(self.api_tagger, self.channels.get())
 
@@ -148,9 +149,107 @@ class CoincidenceVirtualChannel(TimeTaggerVirtualChannel):
         )
         """Type of timestamp for virtual channel."""
 
-    @cached_api_object(required_parameters={'channels'})  # type: ignore[untyped-decorator]
+    @cached_api_object(required_parameters={'channels'})
     def api(self) -> tt.Coincidence:
         return tt.Coincidence(self.api_tagger, self.channels.get())
+
+
+@refer_to_api_doc()
+class TriggerOnCountrateVirtualChannel(TimeTaggerVirtualChannel):
+
+    def __init__(self, parent: InstrumentBase, name: str,
+                 api_tagger: tt.TimeTaggerBase | None = None, **kwargs: Any):
+        super().__init__(parent, name, api_tagger, **kwargs)
+
+        self.input_channel = self.add_parameter(
+            'input_channel',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Input channel',
+            vals=vals.Ints()
+        )
+        """Channel number of the channel whose count rate will control 
+        the trigger channels."""
+
+        self.reference_countrate = self.add_parameter(
+            'reference_countrate',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Reference count rate',
+            unit='Hz',
+            vals=vals.Numbers(min_value=0),
+            set_parser=float
+        )
+        """The reference count rate in Hz that separates the above range 
+        from the below range."""
+
+        self.hysteresis = self.add_parameter(
+            'hysteresis',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Hysteresis',
+            unit='Hz',
+            vals=vals.Numbers(min_value=0),
+            set_parser=float
+        )
+        """The threshold count rate in Hz for transitioning to the *above* 
+        threshold state is countrate ``>= reference_countrate + hysteresis``,
+        whereas it is countrate ``<= reference_countrate - hysteresis``
+        for transitioning to the *below* threshold state. 
+        
+        The hysteresis avoids the emission of multiple trigger tags 
+        upon a single transition. 
+        """
+
+        self.time_window = self.add_parameter(
+            'time_window',
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label='Time window',
+            unit='ps',
+            vals=vals.Numbers(min_value=1),
+            set_parser=int
+        )
+        """Rolling time window size in picoseconds. 
+        
+        The count rate is analyzed within this time window and compared 
+        to the threshold count rate. 
+        """
+
+    @cached_api_object(required_parameters={
+        'input_channel',
+        'reference_countrate',
+        'hysteresis',
+        'time_window'
+    })
+    def api(self) -> tt.TriggerOnCountrate:
+        return tt.TriggerOnCountrate(self.api_tagger, self.input_channel.get(),
+                                     self.reference_countrate.get(), self.hysteresis.get(),
+                                     self.time_window.get())
+
+    @refer_to_api_doc()
+    def get_channel_above(self) -> int:
+        return self.api.getChannelAbove()
+
+    @refer_to_api_doc()
+    def get_channel_below(self) -> int:
+        return self.api.getChannelBelow()
+
+    @refer_to_api_doc()
+    def get_current_countrate(self) -> float:
+        return self.api.getCurrentCountrate()
+
+    @refer_to_api_doc()
+    def inject_current_state(self):
+        return self.api.injectCurrentState()
+
+    @refer_to_api_doc()
+    def is_above(self) -> bool:
+        return self.api.isAbove()
+
+    @refer_to_api_doc()
+    def is_below(self) -> bool:
+        return self.api.isBelow()
 
 
 @refer_to_api_doc()
@@ -229,7 +328,7 @@ class CorrelationMeasurement(TimeTaggerMeasurement):
         )
         """Data normalized by the binwidth and the average count rate."""
 
-    @cached_api_object(required_parameters={'channels', 'binwidth', 'n_bins'})  # type: ignore[untyped-decorator]
+    @cached_api_object(required_parameters={'channels', 'binwidth', 'n_bins'})
     def api(self) -> tt.Correlation:
         return tt.Correlation(self.api_tagger,
                               *self.channels.get(),
@@ -422,7 +521,7 @@ class CounterMeasurement(TimeTaggerMeasurement):
 
         Not integrated bins and bins in overflow mode are marked as NaN."""
 
-    @cached_api_object(required_parameters={'channels', 'binwidth', 'n_values'})  # type: ignore[untyped-decorator]
+    @cached_api_object(required_parameters={'channels', 'binwidth', 'n_values'})
     def api(self) -> tt.Counter:
         return tt.Counter(self.api_tagger,
                           self.channels.get(),
@@ -561,13 +660,149 @@ class HistogramLogBinsMeasurement(TimeTaggerMeasurement):
 
     @cached_api_object(required_parameters={
         'click_channel', 'start_channel', 'exp_start', 'exp_stop', 'n_bins'
-    })  # type: ignore[untyped-decorator]
+    })
     def api(self) -> tt.HistogramLogBins:
         return tt.HistogramLogBins(self.api_tagger, self.click_channel.get(),
                                    self.start_channel.get(), self.exp_start.get(),
                                    self.exp_stop.get(), self.n_bins.get(),
                                    click_gate=self.click_gate.get(),
                                    start_gate=self.start_gate.get())
+
+
+@refer_to_api_doc()
+class TimeDifferencesMeasurement(TimeTaggerMeasurement):
+
+    def __init__(
+            self,
+            parent: InstrumentBase,
+            name: str,
+            api_tagger: tt.TimeTaggerBase | None = None,
+            **kwargs: Unpack[InstrumentBaseKWArgs],
+    ) -> None:
+        super().__init__(parent, name, api_tagger, **kwargs)
+
+        self.click_channel = self.add_parameter(
+            "click_channel",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Click channel",
+            vals=vals.Ints(),
+        )
+        """Channel on which stop clicks are received."""
+        self.start_channel = self.add_parameter(
+            "start_channel",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Start channel",
+            initial_value=tt.CHANNEL_UNUSED,
+            vals=vals.Ints(),
+        )
+        """Channel that sets start times relative to which clicks on the click channel are
+        measured."""
+        self.next_channel = self.add_parameter(
+            "next_channel",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Next channel",
+            initial_value=tt.CHANNEL_UNUSED,
+            vals=vals.Ints(),
+        )
+        """Channel that increments the histogram index."""
+        self.sync_channel = self.add_parameter(
+            "sync_channel",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Sync channel",
+            initial_value=tt.CHANNEL_UNUSED,
+            vals=vals.Ints(),
+        )
+        """Channel that resets the histogram index to zero."""
+        self.binwidth = self.add_parameter(
+            "binwidth",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Bin width",
+            unit="ps",
+            initial_value=1_000,
+            vals=vals.Ints(min_value=1),
+        )
+        """Binwidth in picoseconds."""
+        self.n_bins = self.add_parameter(
+            "n_bins",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Number of bins",
+            initial_value=1_000,
+            vals=vals.Ints(min_value=1),
+        )
+        """Number of bins in each histogram."""
+        self.n_histograms = self.add_parameter(
+            "n_histograms",
+            ParameterWithSetSideEffect,
+            set_side_effect=self._invalidate_api,
+            label="Number of histograms (rolling buffer depth)",
+            initial_value=1,
+            vals=vals.Ints(min_value=1),
+        )
+        """Number of histograms."""
+        self.histogram_index = self.add_parameter(
+            "histogram_index",
+            label="Histogram index",
+            get_cmd=lambda: np.arange(self.n_histograms()),
+            vals=vals.Arrays(shape=(self.n_histograms.get_latest,), valid_types=(np.int64,)),
+        )
+        """Histogram index."""
+        self.time_bins = self.add_parameter(
+            "time_bins",
+            label="Time bins",
+            unit="ps",
+            get_cmd=lambda: self.api.getIndex(),
+            vals=vals.Arrays(shape=(self.n_bins.get_latest,), valid_types=(np.int64,)),
+        )
+        """A vector of size :attr:`n_bins` containing the time bins in ps."""
+        self.data = self.add_parameter(
+            "data",
+            ParameterWithSetpoints,
+            get_cmd=lambda: self.api.getData(),
+            vals=vals.Arrays(
+                shape=(self.n_histograms.get_latest, self.n_bins.get_latest),
+                valid_types=(np.int32,)
+            ),
+            setpoints=(self.histogram_index, self.time_bins,),
+            label="Histogram array",
+            unit="cts",
+        )
+        """A two-dimensional array of size :attr:`n_histograms` by :attr:`n_bins` containing the
+        histograms in row-major format."""
+
+    @cached_api_object(required_parameters={"click_channel"})
+    def api(self) -> tt.TimeDifferences:
+        return tt.TimeDifferences(
+            self.api_tagger,
+            click_channel=self.click_channel.get(),
+            start_channel=self.start_channel.get(),
+            next_channel=self.next_channel.get(),
+            sync_channel=self.sync_channel.get(),
+            binwidth=self.binwidth.get(),
+            n_bins=self.n_bins.get(),
+            n_histograms=self.n_histograms.get(),
+        )
+
+    @refer_to_api_doc()
+    def set_max_rollovers(self, max_rollovers: int):
+        self.api.setMaxRollovers(max_rollovers)
+
+    @refer_to_api_doc()
+    def get_histogram_index(self) -> int:
+        return self.api.getHistogramIndex()
+
+    @refer_to_api_doc()
+    def get_counts(self) -> int:
+        return self.api.getCounts()
+
+    @refer_to_api_doc()
+    def ready(self) -> int:
+        return self.api.ready()
 
 
 class TimeTagger(TimeTaggerInstrumentBase, Instrument):
@@ -606,7 +841,8 @@ class TimeTagger(TimeTaggerInstrumentBase, Instrument):
 
     @property
     def virtual_channel_lists(self) -> list[ChannelList[_TimeTaggerVirtualChannelT]]:
-        """All submodules that implement a :class:`TimeTaggerVirtualChannel`."""
+        """All submodules that implement a
+        :class:`~private.time_tagger.TimeTaggerVirtualChannel`."""
         channel_lists = []
         for cls in filter(lambda x: issubclass(x, TimeTaggerVirtualChannel),
                           TimeTaggerModule.implementations()):
@@ -615,7 +851,8 @@ class TimeTagger(TimeTaggerInstrumentBase, Instrument):
 
     @property
     def measurement_lists(self) -> list[ChannelList[_TimeTaggerMeasurementT]]:
-        """All submodules that implement a :class:`TimeTaggerMeasurement`."""
+        """All submodules that implement a
+        :class:`~private.time_tagger.TimeTaggerMeasurement`."""
         channel_lists = []
         for cls in filter(lambda x: issubclass(x, TimeTaggerMeasurement),
                           TimeTaggerModule.implementations()):
